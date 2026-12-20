@@ -1,0 +1,92 @@
+<!doctype html>
+<html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>WinDrop</title>
+<style>
+*{box-sizing:border-box}
+:root{color-scheme:light dark;--ink:#272624;--muted:#635f59;--paper:#fff;--base:#f5f4f1;--wash:#efeeeb;--edge:#827f79;--line:#e5e3df;--shadow:0 0 0 1px oklch(0 0 0/.06),0 1px 2px -1px oklch(0 0 0/.06),0 2px 4px oklch(0 0 0/.04)}
+@media(prefers-color-scheme:dark){:root{--ink:#f7f6f3;--muted:#c2bfb9;--paper:#262523;--base:#191917;--wash:#383633;--edge:#96928d;--line:#484642;--shadow:0 0 0 1px oklch(1 0 0/.08)}}
+body{container-type:inline-size;inline-size:100%;font:16px/1.48 system-ui;color:var(--ink);background:var(--base);margin:0 auto;max-inline-size:480px;padding:clamp(28px,8vh,84px) 16px 36px;overflow-wrap:anywhere}
+svg{display:block;flex-shrink:0}
+header,h1,p{margin:0}
+header{display:flex;flex-wrap:wrap;align-items:center;gap:10px;margin-block-end:24px;font-weight:650;font-size:21px;letter-spacing:-.6px}
+h1{font-size:clamp(22px,6vw,27px);line-height:1.2;letter-spacing:-.7px}
+p,small{color:var(--muted)}
+main{background:var(--paper);border:1px solid transparent;border-radius:28px;padding:16px;box-shadow:var(--shadow)}
+main p{margin-block:8px 20px}
+button,a{display:flex;flex-wrap:wrap;align-items:center;justify-content:center;gap:8px;background:var(--wash);color:var(--ink);text-align:center;border-radius:11px;padding:13px 14px;border:1px solid transparent;font:inherit;font-weight:600;inline-size:100%;text-decoration:none;cursor:pointer;-webkit-tap-highlight-color:transparent}
+#pick{background:var(--ink);color:var(--paper)}
+button:disabled{opacity:.56;cursor:default}
+@media(hover:hover){button:enabled:hover,a:hover,summary:hover{opacity:.82}}
+button:enabled:active,a:active{opacity:.65}
+#status:empty{display:none}
+#status{margin:14px 0 0;font-weight:500;color:var(--ink)}
+section{margin-block-start:24px;padding-inline:4px}
+summary{cursor:pointer;font-weight:600;padding-block:8px}
+details p{margin-block:8px 16px}
+details a,details button{background:var(--paper);box-shadow:var(--shadow);margin-block:12px}
+details details{border-block-start:1px solid var(--line);padding-block-start:8px}
+input[readonly]{inline-size:100%;font:inherit;padding:10px;border:1px solid var(--edge);border-radius:9px}
+ol{padding-inline-start:22px}li+li{margin-block-start:10px}
+small{display:block;padding-block-start:16px;margin:16px 4px 0;border-block-start:1px solid var(--line);font-size:14px}
+@container (max-width:210px){header{font-size:17px;gap:6px}header svg{width:24px;height:24px}main{padding:8px;border-radius:20px}h1{font-size:18px}button,a{padding-inline:6px}}
+@media(max-width:240px){header,button,a{flex-wrap:wrap}body{padding-inline:8px}main{padding:8px;border-radius:20px}}
+</style>
+<header><svg aria-hidden="true" width="34" height="34" viewBox="0 0 256 256" fill="currentColor"><rect width="256" height="256" rx="56"/><path style="fill:var(--base)" d="M49 132L106 189L139 156L164 181L208 137V189Q208 205 192 205H65Q49 205 49 189ZM116 45H140V105L165 80L182 97L128 151L74 97L91 80L116 105Z"/></svg>WinDrop</header>
+<main>
+<h1>Send photos to your PC</h1>
+<p>Preview them in WinDrop and save only the ones you want to keep.</p>
+<button id="pick"><svg aria-hidden="true" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linejoin="round"><rect x="3" y="4" width="18" height="16" rx="2"/><circle cx="8" cy="9" r="1.5"/><path d="M5 20 L15 10 L21 16"/></svg><span>Choose photos</span></button>
+<input hidden type="file" multiple accept="image/*" id="files">
+<p role="status" id="status"></p>
+</main>
+<section>
+<details><summary>Set up Send to PC</summary>
+<p>Add a shortcut to send photos straight from the iPhone share sheet.</p>
+<button id="copy">1. Copy private link</button>
+<a download="Send to PC.shortcut" href="/install/Send%20to%20PC.shortcut">2. Download Shortcut</a>
+<p>Open the file in Safari Downloads, paste the link and tap <b>Add Shortcut</b>.</p>
+<p>In Photos, tap <b>Share → Send to PC</b>.</p>
+<details><summary>Manual setup</summary>
+<p>Tap the private link below to select it, then copy it.</p>
+<input readonly id="link" aria-label="Private upload link" onclick="this.select()">
+<ol><li>In Shortcuts, create <b>Send to PC</b>. In Details, enable <b>Show in Share Sheet</b> and set input to Images.</li>
+<li>Add <b>Repeat with Each</b> using Shortcut Input.</li>
+<li>Inside the loop add <b>Get Contents of URL</b>. Paste the link into URL. Expand the action and choose <b>POST</b>, then <b>Request Body → File → Repeat Item</b>.</li>
+<li>Save. In Photos, select pictures and tap <b>Share → Send to PC</b>. Allow local access if prompted.</li></ol></details></details></section>
+<small>64 MB per photo. Transfers are unencrypted. Use trusted Wi-Fi and keep your link private.</small>
+<script>
+const el=id=>document.getElementById(id), files=el('files'), msg=el('status');
+const pick=el('pick');
+pick.onclick=()=>files.click();
+const token=location.hash.slice(1), url=location.origin+'/upload/'+token;
+if(!/^[a-f0-9]{32}$/.test(token)){
+ pick.disabled=files.disabled=true;msg.textContent='Scan the QR code in WinDrop on your PC.';document.querySelector('details').hidden=true;
+}else el('link').value=url;
+el("copy").onclick=()=>{
+ const field=el("link");
+ field.parentElement.open=true;
+ field.focus();field.select();field.setSelectionRange(0,field.value.length);
+ let copied=false;
+ try{copied=document.execCommand("copy")}catch{}
+ if(copied){field.blur();field.parentElement.open=false}
+ el("copy").textContent=copied?"Link copied ✓":"Select and copy the link below";
+};
+files.onchange=async()=>{
+ const list=[...files.files];if(!list.length)return;pick.disabled=files.disabled=true;
+ let n=0;
+ try{
+ for(const file of list){
+ msg.textContent='Sending '+(n+1)+' of '+list.length+'…';
+ if(file.size>67108864)throw Error('Photo exceeds 64 MB.');
+ const res=await fetch(url,{method:'POST',headers:{'X-WinDrop-Name':encodeURIComponent(file.name)},body:file});
+ if(!res.ok)throw Error((await res.text())||'Upload failed.');
+ n++;
+ }
+ msg.textContent=n+' received. Click the notification on your PC to preview.';
+ }catch(e){msg.textContent=n+' received. '+e.message}
+ finally{files.value='';pick.disabled=files.disabled=false}
+};
+</script></html>
+
+
+
