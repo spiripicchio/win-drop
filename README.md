@@ -47,7 +47,8 @@ Each PC has its own private upload URL. Rename the first shortcut (for example, 
 
 ## Development
 
-This project is developed with the help of an AI.
+**This project is developed with the help of an AI.**
+
 Run these commands from the repository root with the .NET 10 SDK.
 
 ```powershell
