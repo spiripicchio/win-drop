@@ -6,6 +6,7 @@ namespace WinDrop;
 sealed class TrayMenu : ContextMenuStrip
 {
     readonly ToolStripLabel status = new("WinDrop · Connecting…");
+    readonly ToolStripMenuItem help=new("Why is pairing paused?") { Visible=false };
     readonly PictureBox qr = new() {
         Size = new Size(270,270), BackColor = Color.White,
         SizeMode = PictureBoxSizeMode.CenterImage, AccessibleName = "Private iPhone pairing code"
@@ -13,7 +14,12 @@ sealed class TrayMenu : ContextMenuStrip
     public ToolStripMenuItem Pair { get; } = new("Pair iPhone") { Enabled=false };
     public ToolStripMenuItem Photos { get; } = new("Recent photos") { Enabled=false };
     public ToolStripLabel Recent { get; } = new() { Visible=false, ForeColor=SystemColors.GrayText };
-    public ToolStripMenuItem NewCode { get; } = new("Replace pairing code…");
+    public ToolStripMenuItem Office { get; }=new("Office access");
+    public ToolStripMenuItem Export { get; }=new("Export iPhone certificate…") { Enabled=false };
+    public ToolStripMenuItem Devices { get; }=new("Paired phones");
+    readonly ToolStripLabel warning=new() { ForeColor=Color.DarkRed, Visible=false };
+    public Func<string>? NewInvitation;
+    IPAddress? address;
     public ToolStripMenuItem Startup { get; } = new("Start in tray when I sign in");
     public ToolStripMenuItem ExitItem { get; } = new("Exit WinDrop");
 
@@ -32,24 +38,31 @@ sealed class TrayMenu : ContextMenuStrip
         int iconSize=(int)Math.Round(16*DeviceDpi/96d);
         Photos.Image=Artwork.Icon("Photos",iconSize);
         Pair.Image=Artwork.Icon("Phone",iconSize);
-        NewCode.Image=Artwork.Icon("Refresh",iconSize);
+        Devices.Image=Artwork.Icon("Refresh",iconSize);
         ExitItem.Image=Artwork.Icon("Exit",iconSize);
-        foreach(var item in new[]{Photos,Pair,NewCode,Startup,ExitItem})
+        foreach(var item in new[]{Photos,Pair,Office,Export,Devices,Startup,ExitItem})
             item.Padding=new Padding(2,7,8,7);
         status.Font=new Font(Font,FontStyle.Bold);
         status.Padding=new Padding(0,5,0,6);
         Recent.Padding=new Padding(0,0,0,6);
         if(Pair.DropDown is ToolStripDropDownMenu pairing) pairing.ShowImageMargin=false;
         Pair.DropDown.Padding=new Padding(8);
+        Pair.DropDownOpening+=(_,_)=>{
+            if(address!=null && NewInvitation!=null) DrawQr(address,NewInvitation());
+        };
         Pair.DropDownItems.Add(new ToolStripLabel("Scan with iPhone Camera") {
             Font=status.Font, Padding=new Padding(0,6,0,2) });
-        Pair.DropDownItems.Add(new ToolStripLabel("Join the same trusted Wi-Fi network."));
+        Pair.DropDownItems.Add(new ToolStripLabel("First trust this PC’s exported certificate."));
         Pair.DropDownItems.Add(new ToolStripControlHost(qr) { AutoSize=false, Size=qr.Size });
         Pair.DropDownItems.Add(new ToolStripLabel("Send a photo or install the shortcut."));
-        Pair.DropDownItems.Add(new ToolStripLabel("Private code · Unencrypted transfer") {
+        Pair.DropDownItems.Add(new ToolStripLabel("HTTPS · Single use · Valid for 5 minutes") {
             Padding=new Padding(0,4,0,6), ForeColor=SystemColors.GrayText });
+        help.Click+=(_,_)=>MessageBox.Show(status.ToolTipText+
+            "\n\nConnect to Wi-Fi or Ethernet with a local IPv4 address. Public and domain networks require explicit approval in Office access."+
+            "\n\nUse only where permitted. WinDrop cannot override network isolation or firewall policy.",
+            "WinDrop pairing",MessageBoxButtons.OK,MessageBoxIcon.Information);
         Items.AddRange(new ToolStripItem[] {
-            status, Recent, new ToolStripSeparator(), Photos, Pair, NewCode,
+            status, warning, help, Recent, new ToolStripSeparator(), Photos, Office, Export, Pair, Devices,
             new ToolStripSeparator(), Startup, ExitItem
         });
     }
@@ -57,23 +70,34 @@ sealed class TrayMenu : ContextMenuStrip
     public void Pause(string reason)
     {
         Pair.HideDropDown();
-        Pair.Enabled=false;
+        address=null;
+        warning.Visible=false;
+        Export.Enabled=Pair.Enabled=false;
+        help.Visible=true;
         ReplaceImage(null);
         status.ForeColor=SystemColors.MenuText;
         status.Text="Paused · "+(reason.Length>42 ? reason[..42]+"…" : reason);
         status.ToolTipText=reason;
     }
 
-    public void Ready(IPAddress address,string secret)
+    void DrawQr(IPAddress address,string secret)
     {
-        using var data=QRCodeGenerator.GenerateQrCode($"http://{address}:{Receiver.Port}/#{secret}",QRCodeGenerator.ECCLevel.M);
+        using var data=QRCodeGenerator.GenerateQrCode($"https://{address}:{Receiver.Port}/#{secret}",QRCodeGenerator.ECCLevel.M);
         using var code=new PngByteQRCode(data);
         using var stream=new MemoryStream(code.GetGraphic(Math.Max(1,qr.Width/data.ModuleMatrix.Count)));
         using var img=Image.FromStream(stream);
         ReplaceImage(new Bitmap(img));
-        Pair.Enabled=true;
+    }
+
+    public void Ready(IPAddress ip,string category="Private",DateTimeOffset? until=null)
+    {
+        address=ip;
+        Export.Enabled=Pair.Enabled=true;
+        warning.Text=until==null ? "" : $"{category} · Allowed until {until.Value.LocalDateTime:t}";
+        warning.Visible=until!=null;
+        help.Visible=false;
         status.ForeColor=SystemInformation.HighContrast ? SystemColors.MenuText : Artwork.Ink;
-        status.Text=$"Ready · {address}:{Receiver.Port}";
+        status.Text=$"HTTPS · {address}:{Receiver.Port}";
         status.ToolTipText="";
     }
 

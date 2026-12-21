@@ -1,3 +1,6 @@
+using System.Net.Http.Json;
+using System.Net.Security;
+using System.Security.Cryptography.X509Certificates;
 using Keys=System.Windows.Forms.Keys;
 using WinDrop;
 using System.Net;
@@ -6,13 +9,76 @@ if(args.Contains("--perf")) { var run=new Thread(Performance.Run); run.SetApartm
 if(args.Contains("--toast-test")) { var thread=new Thread(ToastTest.Run); thread.SetApartmentState(ApartmentState.STA); thread.Start(); thread.Join(); return; }
 var lan = new Lan(IPAddress.Loopback,IPAddress.Parse("255.255.255.0"));
 if(lan.Includes(IPAddress.Parse("127.0.1.1"))) throw new Exception("Subnet");
-var inbox=new Inbox();
-string key="test";
-
+var home=Guid.NewGuid();
+var other=Guid.NewGuid();
+var homeLan=new Lan(IPAddress.Parse("192.168.1.5"),lan.Mask);
+var trusted=new Lan.Link(home,Guid.NewGuid(),1,homeLan,"home",false);
+var office=new Lan.Link(other,Guid.NewGuid(),0,lan,"work",true);
+var domain=office with {Category=2};
+var now=DateTimeOffset.UtcNow;
+var approval=new Lan.Grant(office,now.AddHours(1));
+if(Lan.Select([office,trusted],null,now)!=trusted ||
+    Lan.Select([office,domain],null,now)!=null ||
+    Lan.Select([office],approval,now)!=office ||
+    Lan.Select([office],approval,now.AddHours(1))!=null ||
+    Lan.Select([domain],approval,now)!=null ||
+    Lan.Select([domain],new(domain,now.AddHours(1)),now)!=domain ||
+    Lan.Select([office with {Profile=Guid.NewGuid()}],approval,now)!=null ||
+    Lan.Select([],approval,now)!=null) throw new Exception("Network consent");
+Console.WriteLine("PASS: private default, public/domain opt-in, roaming and expiry");
+if(args.Contains("--network-test"))
 {
-    await using var app=Receiver.Create(lan,0,()=>key,inbox.Add);
+    var live=Lan.Find();
+    foreach(var link in live) Console.WriteLine(link.Label);
+    if(live.Length==0) throw new Exception("Missing live adapters");
+}
+var inbox=new Inbox();
+var temp=Directory.CreateTempSubdirectory("WinDropSecure-");
+try
+{
+    using var cert=LocalTls.Open(temp.FullName,lan.Address);
+    using var again=LocalTls.Open(temp.FullName,lan.Address);
+    if(cert.Root.HasPrivateKey || cert.Fingerprint!=again.Fingerprint || !again.Server.HasPrivateKey)
+        throw new Exception("TLS storage");
+    var clock=new TestClock();
+    var phones=new Pairings(temp.FullName,clock);
+    var stale=phones.Invite();
+    clock.Advance();
+    if(phones.Exchange(stale)!=null) throw new Exception("Expired invitation");
+    bool open=true;
+    await using var app=Receiver.Create(lan,0,again.Server,phones,inbox.Add,()=>open);
     await app.StartAsync();
-    using var client=new HttpClient(new HttpClientHandler{UseProxy=false}) { BaseAddress=new Uri(app.Urls.Single()) };
+    var address=new Uri(app.Urls.Single());
+    if(address.Scheme!="https") throw new Exception("Non TLS");
+    using var handler=new SocketsHttpHandler { UseProxy=false };
+    handler.SslOptions.CertificateChainPolicy=new X509ChainPolicy {
+        TrustMode=X509ChainTrustMode.CustomRootTrust,RevocationMode=X509RevocationMode.NoCheck,
+        CustomTrustStore={ cert.Root }};
+    using var client=new HttpClient(handler) { BaseAddress=address };
+    using var plain=new HttpClient(new HttpClientHandler{UseProxy=false});
+    try
+    {
+        var resp=await plain.GetAsync(new UriBuilder(address){Scheme="http"}.Uri);
+        if(resp.IsSuccessStatusCode) throw new Exception("Plaintext served");
+    }
+    catch(HttpRequestException) { }
+    var invite=phones.Invite();
+    using var paired=await client.PostAsync("/pair/"+invite,null);
+    var key=(await paired.Content.ReadFromJsonAsync<Dictionary<string,string>>())!["token"];
+    if((await client.PostAsync("/pair/"+invite,null)).StatusCode!=HttpStatusCode.Forbidden ||
+        !new Pairings(temp.FullName).Accept(key)) throw new Exception("One-time code/persistence");
+    var reused=phones.Invite();
+    using var confirm=new HttpRequestMessage(HttpMethod.Post,"/check/"+key);
+    confirm.Headers.Add("X-WinDrop-Invite",reused);
+    if(!(await client.SendAsync(confirm)).IsSuccessStatusCode || phones.Exchange(reused)!=null)
+        throw new Exception("Returning phone left QR active");
+    var another=phones.Exchange(phones.Invite())!;
+    if(File.ReadAllText(Path.Combine(temp.FullName,"phones.json")).Contains(key))
+        throw new Exception("Plaintext token persisted");
+    open=false;
+    if((await client.GetAsync("/")).StatusCode!=HttpStatusCode.Forbidden) throw new Exception("Grant ended");
+    open=true;
+    Console.WriteLine("PASS: HTTPS chain and IP, no HTTP, DPAPI reload, expiring one-use QR, stored credentials, closed grant");
     if(!(await client.GetStringAsync("/")).Contains("Choose photos")) throw new Exception("Page");
     var signed=await client.GetByteArrayAsync("/install/Send%20to%20PC.shortcut");
     if(!signed.AsSpan().StartsWith("AEA1"u8)) throw new Exception("Shortcut download");
@@ -20,7 +86,7 @@ string key="test";
     async Task Check(string token, byte[] data,int status)
     {
         using var content=new ByteArrayContent(data);
-        if(token=="changed") content.Headers.Add("X-WinDrop-Name",Uri.EscapeDataString("../Café 42.png"));
+        if(token==another) content.Headers.Add("X-WinDrop-Name",Uri.EscapeDataString("../Café 42.png"));
         using var response=await client.PostAsync("/upload/"+token,content);
         if((int)response.StatusCode!=status) throw new Exception(response.ToString());
     }
@@ -28,8 +94,9 @@ string key="test";
     await Check(key,new byte[40],415);
     await Check(key,[],415);
     await Check(key,png,200);
-    key="changed";
-    await Check("test",png,403);
+    phones.Revoke(phones.List()[0]);
+    await Check(key,png,403);
+    key=another;
     await Check(key,png,200);
     var received=inbox.List();
     if(received.Length!=2 || received.Any(p=>p.Extension!=".png" || !p.Bytes.SequenceEqual(png)))
@@ -46,6 +113,8 @@ string key="test";
     Console.WriteLine("PASS: page, shortcut, subnet, auth, rotation, invalid files, memory uploads, byte equality, preview, capacity and clearing");
 }
 
+finally { temp.Delete(true); }
+
 if(args.Contains("--preview-test"))
 {
     Exception? failure=null;
@@ -60,7 +129,8 @@ if(args.Contains("--preview-test"))
             using(var menu=new TrayMenu())
             {
                 Console.WriteLine("DPI "+menu.DeviceDpi);
-                menu.Ready(IPAddress.Loopback,new string('a',32));
+                menu.NewInvitation=()=>new string('a',48);
+                menu.Ready(IPAddress.Loopback);
                 menu.Startup.Checked=true;
                 menu.Show(new System.Drawing.Point(100,100));
                 menu.Pair.ShowDropDown();
@@ -68,7 +138,7 @@ if(args.Contains("--preview-test"))
                 var qr=(System.Windows.Forms.PictureBox)host.Control;
                 if(!menu.Pair.DropDown.Visible || !qr.Visible || qr.Image==null ||
                     qr.Width<qr.Image.Width || qr.Height<qr.Image.Height ||
-                    !menu.Startup.Visible || !menu.NewCode.Visible || !menu.ExitItem.Visible)
+                    !menu.Startup.Visible || !menu.Export.Enabled || !menu.Devices.Visible || !menu.Office.Visible || !menu.ExitItem.Visible)
                     throw new Exception("Tray menu or pairing code clipped");
                 if(args.Contains("--render"))
                 {
@@ -87,7 +157,7 @@ if(args.Contains("--preview-test"))
                     menu.Recent.Visible=true;
                     menu.Photos.Enabled=true;
                     menu.Font=new System.Drawing.Font("Segoe UI",12.5f);
-                    menu.Ready(IPAddress.Parse("192.168.100.200"),new string('a',32));
+                    menu.Ready(IPAddress.Parse("192.168.100.200"),"Domain",now.AddHours(1));
                     menu.PerformLayout();
                     using var scaled=new System.Drawing.Bitmap(menu.Width,menu.Height);
                     menu.DrawToBitmap(scaled,menu.ClientRectangle);
@@ -226,3 +296,11 @@ if(args.Contains("--preview-test"))
 
 
 
+
+
+sealed class TestClock : TimeProvider
+{
+    DateTimeOffset instant=DateTimeOffset.UtcNow;
+    public override DateTimeOffset GetUtcNow()=>instant;
+    public void Advance()=>instant=instant.AddMinutes(6);
+}

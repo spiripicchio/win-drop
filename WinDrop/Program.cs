@@ -1,7 +1,7 @@
 using Microsoft.AspNetCore.Builder;
 using Microsoft.Win32;
 using Microsoft.Toolkit.Uwp.Notifications;
-using System.Security.Cryptography;
+
 
 namespace WinDrop;
 
@@ -26,20 +26,27 @@ sealed class TrayApp : ApplicationContext
     Preview? preview;
     bool useToasts;
     Photo? fallback;
-    readonly string keyPath = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "WinDrop", "key");
+    readonly string folder=Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),"WinDrop");
+    readonly Pairings phones;
+    LocalTls? tls;
+    Lan.Link[] links=[];
+    volatile Lan.Grant? permission;
+    volatile Lan.Link? current;
     readonly NotifyIcon tray = new() { Text = "WinDrop", Icon = Icon.ExtractAssociatedIcon(Application.ExecutablePath) };
     readonly System.Windows.Forms.Timer timer = new() { Interval = 5000 };
     const string RunKey = @"Software\Microsoft\Windows\CurrentVersion\Run";
-    volatile string secret = "";
     WebApplication? server;
-    Lan? current;
     bool changing, quitting;
 
     public TrayApp()
     {
-        Directory.CreateDirectory(Path.GetDirectoryName(keyPath)!);
-        secret = File.Exists(keyPath) ? File.ReadAllText(keyPath) : "";
-        if (secret.Length!=32 || !secret.All(char.IsAsciiHexDigitLower)) Rotate();
+        phones=new Pairings(folder);
+        menu.NewInvitation=phones.Invite;
+        menu.Export.Click+=(_,_)=>ExportCertificate();
+        menu.Devices.DropDownOpening+=(_,_)=>ShowDevices();
+        menu.Devices.DropDownItems.Add("No phones paired");
+        menu.Office.DropDownOpening+=(_,_)=>ShowNetworks();
+        menu.Office.DropDownItems.Add("Checking networks…");
         using var run = Registry.CurrentUser.OpenSubKey(RunKey);
         menu.Startup.Checked = run?.GetValue("WinDrop") != null;
         menu.Startup.Click += (_,_) => {
@@ -52,7 +59,6 @@ sealed class TrayApp : ApplicationContext
             }
             catch(Exception ex) { MessageBox.Show(ex.Message,"WinDrop startup"); }
         };
-        menu.NewCode.Click+=(_,_)=>Rotate();
         menu.ExitItem.Click+=(_,_)=>ExitThread();
         tray.ContextMenuStrip=menu;
         tray.BalloonTipClicked += (_,_)=>{ if(fallback!=null) OpenPhoto(fallback,true); };
@@ -155,35 +161,97 @@ sealed class TrayApp : ApplicationContext
         });
         return true;
     }
-    void Rotate()
+    void ExportCertificate()
     {
-        if (secret.Length==32 && secret.All(char.IsAsciiHexDigitLower) && MessageBox.Show("Replace your link? Existing shortcuts will need the new URL.",
-            "WinDrop",MessageBoxButtons.OKCancel)!=DialogResult.OK) return;
-        string next = Convert.ToHexStringLower(RandomNumberGenerator.GetBytes(16));
-        try { File.WriteAllText(keyPath,next); }
-        catch(Exception ex) when(secret.Length==32) { MessageBox.Show(ex.Message,"WinDrop pairing"); return; }
-        secret=next;
-        if(current!=null) menu.Ready(current.Address,secret);
+        if(tls==null || current==null) return;
+        var active=tls;
+        using var dialog=new SaveFileDialog {
+            Filter="Public certificate (*.cer)|*.cer",
+            FileName=$"WinDrop-{current.Network.Address}-{active.Fingerprint[..8]}.cer",
+            OverwritePrompt=true };
+        if(dialog.ShowDialog()!=DialogResult.OK || active!=tls) return;
+        try
+        {
+            File.WriteAllBytes(dialog.FileName,active.Root.RawData);
+            MessageBox.Show("Send only this .cer file to your iPhone through a trusted channel. Verify its SHA-256 fingerprint before trusting it. Get IT approval on managed devices."+
+                $"\n\n{active.Fingerprint}\n\nInstall the profile, then go to Settings → General → About → Certificate Trust Settings. Enable full trust only for this verified WinDrop certificate. This changes trust across iOS."+
+                "\n\nReturn to Pair iPhone and scan the QR code.","WinDrop certificate");
+        }
+        catch(Exception ex) { MessageBox.Show(ex.Message,"Certificate export failed"); }
     }
+
+    void ShowDevices()
+    {
+        var items=menu.Devices.DropDownItems;
+        items.Clear();
+        var list=phones.List();
+        if(list.Length==0) items.Add("No phones paired").Enabled=false;
+        foreach(var phone in list)
+            items.Add($"Revoke {phone.Id} · {phone.Created.LocalDateTime:g}",null,(_,_)=>Revoke(phone));
+        items.Add("Revoke all and cancel QR code…",null,(_,_)=>Revoke(null));
+    }
+
+    void Revoke(Pairings.Device? phone)
+    {
+        string target=phone==null ? "all phones" : phone.Id;
+        if(MessageBox.Show($"Revoke {target}? Affected shortcuts will need new links.","WinDrop",
+            MessageBoxButtons.YesNo,MessageBoxIcon.Warning,MessageBoxDefaultButton.Button2)!=DialogResult.Yes) return;
+        try { phones.Revoke(phone); }
+        catch(Exception ex) { MessageBox.Show(ex.Message,"Could not revoke"); }
+    }
+
+    void ShowNetworks()
+    {
+        var items=menu.Office.DropDownItems;
+        items.Clear();
+        if(permission!=null)
+            items.Add("Stop office access",null,async (_,_)=>{ permission=null; await RefreshNetwork(); });
+        else
+        {
+            foreach(var link in links.Where(l=>!l.Private))
+                items.Add("Allow for 1 hour · "+link.Label.Replace("&","&&"),null,async (_,_)=>{
+                    var answer=MessageBox.Show(link.Label+
+                        "\n\nThis network is not classified as Private. WinDrop will accept HTTPS connections from the local subnet for one hour or until this network changes or WinDrop exits."+
+                        "\n\nUse only with permission. Do not share your pairing QR or private link. Firewall rules and Wi-Fi isolation may still block access. Continue?",
+                        "Allow office access?",MessageBoxButtons.YesNo,MessageBoxIcon.Warning,MessageBoxDefaultButton.Button2);
+                    if(answer!=DialogResult.Yes || quitting) return;
+                    permission=new Lan.Grant(link,DateTimeOffset.UtcNow.AddHours(1));
+                    await RefreshNetwork();
+                });
+            if(items.Count==0) items.Add("No Public or domain network available").Enabled=false;
+        }
+    }
+
     async Task RefreshNetwork()
     {
         if(changing || quitting) return;
         changing=true;
         try
         {
-            Lan? next;
-            try { next=Lan.Find(); } catch { next=null; }
-            if(next!=null && next==current) return;
+            string reason="";
+            try { links=Lan.Find(); }
+            catch(Exception ex) { links=[]; reason="Network check failed: "+ex.GetBaseException().Message; }
+            var now=DateTimeOffset.UtcNow;
+            if(permission!=null && !permission.Valid(links,now)) permission=null;
+            var next=Lan.Select(links,permission,now);
+            if(next!=null && next==current && tls!=null && tls.Server.NotAfter.ToUniversalTime()>DateTime.UtcNow) return;
             current=null;
-            menu.Pause("Connect to a private network");
+            phones.Cancel();
+            if(reason=="") reason=links.Length==0 ? "No eligible local IPv4 network" : "Open Office access to allow HTTPS";
+            menu.Pause(next==null ? reason : "Starting HTTPS");
             if(server!=null) { await server.DisposeAsync(); server=null; }
+            tls?.Dispose();
+            tls=null;
             if(next==null || quitting) return;
-            server=Receiver.Create(next,Receiver.Port,()=>secret,Receive);
+            tls=LocalTls.Open(folder,next.Network.Address);
+            bool Permitted()=>current==next && (next.Private ||
+                permission is { } grant && grant.Target==next && DateTimeOffset.UtcNow<grant.Until);
+            server=Receiver.Create(next.Network,Receiver.Port,tls.Server,phones,Receive,Permitted);
             await server.StartAsync();
-            menu.Ready(next.Address,secret);
             current=next;
+            menu.Ready(next.Network.Address,next.Kind,permission?.Until);
         }
-        catch(Exception ex) { menu.Pause(ex.GetBaseException().Message); }
+        catch(Exception ex) { current=null; menu.Pause(ex.GetBaseException().Message); }
         finally { changing=false; }
     }
 
@@ -206,6 +274,7 @@ sealed class TrayApp : ApplicationContext
             tray.Dispose();
             menu.Dispose();
             server?.DisposeAsync().AsTask().GetAwaiter().GetResult();
+            tls?.Dispose();
             dispatcher.Dispose();
         }
         base.Dispose(disposing);

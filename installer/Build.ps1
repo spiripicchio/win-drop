@@ -35,5 +35,5 @@ $notices+=Get-Content "$packages/microsoft.windowsdesktop.app.runtime.win-x64/$v
 $notices | Set-Content work/payload/Notices.txt -Encoding utf8
 & $tool /Qp installer/WinDrop.iss
 if($LASTEXITCODE){throw 'Setup compilation failed'}
-Compress-Archive -LiteralPath 'work/payload/WinDrop.exe','work/payload/Notices.txt','README.md' -DestinationPath release/WinDrop-1.0.0-Portable-x64.zip -CompressionLevel Fastest -Force
+Compress-Archive -LiteralPath 'work/payload/WinDrop.exe','work/payload/Notices.txt','README.md' -DestinationPath release/WinDrop-1.1.0-Portable-x64.zip -CompressionLevel Fastest -Force
 Get-ChildItem release -File | Select-Object Name,Length

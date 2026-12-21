@@ -1,4 +1,4 @@
-#define AppVersion "1.0.0"
+#define AppVersion "1.1.0"
 [Setup]
 AppId={{A2DEABCD-030E-4C92-BC9D-36F0B76F7FCA}
 AppName=WinDrop

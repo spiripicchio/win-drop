@@ -1,7 +1,7 @@
 <Project Sdk="Microsoft.NET.Sdk">
 
   <PropertyGroup>
-    <Version>1.0.0</Version>
+    <Version>1.1.0</Version>
     <Product>WinDrop</Product>
     <Description>Receive and edit iPhone photos on Windows</Description>
     <ApplicationIcon>Drop.ico</ApplicationIcon>
